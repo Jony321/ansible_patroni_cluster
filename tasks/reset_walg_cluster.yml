@@ -1,0 +1,34 @@
+---
+- name: Determine if forced reset is required for {{ cluster_item.service_name }}
+  vars:
+    _plan: "{{ walg_cluster_plans[cluster_item.service_name] | default('disabled') }}"
+  ansible.builtin.set_fact:
+    _walg_needs_force_reset: "{{ (_plan in ['restore_only', 'restore_and_archive']) and (cluster_item.walg.force | bool) }}"
+    _reset_pgdata_host_dir: "{{ (cluster_item.database_dir | regex_replace('/+$', '')) ~ (postgres_data_dir | regex_replace('^/patroni_db', '')) }}"
+
+# Выполняем сброс только когда реально нужно переналить существующий кластер с walg_force=true
+- name: Reset PGDATA and Consul state for forced restore
+  when: _walg_needs_force_reset | bool
+  block:
+    # 1. Останавливаем и удаляем контейнер Patroni, чтобы освободить файлы PGDATA и блокировку в Consul
+    - name: Stop and remove existing patroni container before forced restore
+      community.docker.docker_container:
+        name: "{{ cluster_item.container_name }}"
+        state: absent
+
+    # 2. Удаляем только каталог данных PostgreSQL (соседние папки вроде walg_backups не затрагиваются)
+    - name: Remove existing PGDATA directory on host
+      become: yes
+      ansible.builtin.file:
+        path: "{{ _reset_pgdata_host_dir }}"
+        state: absent
+
+    # 3. Удаляем ветку кластера из Consul KV, иначе Patroni увидит старый initialize-ID и не запустит bootstrap
+    # Повторяем до 10 раз на случай, если Consul только что стартанул и выбирает Raft-лидера
+    - name: Delete Patroni cluster state key from Consul KV
+      ansible.builtin.command:
+        cmd: "docker exec {{ consul_container_name }} consul kv delete -recurse service/{{ cluster_item.cluster_name }}"
+      register: _consul_kv_del
+      retries: 10
+      delay: 2
+      until: _consul_kv_del.rc == 0

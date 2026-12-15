@@ -52,7 +52,7 @@
     return_content: true
     status_code: 200
   register: _patroni_dcs_config
-  retries: 15
+  retries: 30
   delay: 2
   until: _patroni_dcs_config.status == 200
 

@@ -78,6 +78,17 @@
     label: "{{ item.config_dir }}"
   tags: patroni
 
+- name: Reset DB and Consul state for forced wal-g restore
+  include_tasks:
+    file: "reset_walg.yml"
+    apply:
+      tags:
+        - patroni
+        - walg
+  tags:
+    - patroni
+    - walg
+
 - name: Ensure config file
   become: yes
   template:

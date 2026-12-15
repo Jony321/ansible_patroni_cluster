@@ -1,0 +1,8 @@
+---
+# Сбрасываем старое состояние БД и ключ в Consul перед принудительным восстановлением (walg_force=true)
+- name: Reset cluster state before forced wal-g restore
+  ansible.builtin.include_tasks: "reset_walg_cluster.yml"
+  loop: "{{ patroni_cluster_list }}"
+  loop_control:
+    loop_var: cluster_item
+    label: "{{ cluster_item.service_name }}"

@@ -1,3 +1,6 @@
+{# Получаем план из precheck-матрицы и проверяем, нужно ли восстановление через wal-g #}
+{% set _walg_plan = walg_cluster_plans[item.service_name] | default('disabled') %}
+{% set _walg_restore_bootstrap = _walg_plan in ['restore_only', 'restore_and_archive'] %}
 {# Проверяем, включён ли wal-g (задан S3 или локальный путь) и не запрещена ли запись флагом restore_only #}
 {% set _walg_enabled = (item.walg.s3_prefix | length > 0) or (item.walg.file_prefix | length > 0) %}
 {% set _walg_archive_enabled = _walg_enabled and not (item.walg.restore_only | bool) %}
@@ -28,9 +31,26 @@ consul:
 bootstrap:
     {{ _merged_dcs | to_nice_yaml(indent=4) | trim | indent(4) }}
 
+{% if _walg_restore_bootstrap %}
+    {# При восстановлении из бакета используем кастомный метод bootstrap вместо initdb #}
+    {# no_params: true запрещает Patroni передавать лишние флаги --scope/--data_dir в команду wal-g #}
+    method: walg
+    walg:
+        command: sh -c "wal-g backup-fetch {{ postgres_data_dir }} {{ item.walg.restore_name }} && chmod 0700 {{ postgres_data_dir }}"
+        no_params: true
+        keep_existing_recovery_conf: false
+        recovery_conf:
+            restore_command: wal-g wal-fetch %f %p
+            recovery_target_action: {{ item.walg.recovery_target_action }}
+            recovery_target_timeline: {{ item.walg.recovery_target_timeline }}
+{% if item.walg.recovery_target_time | length > 0 %}
+            recovery_target_time: "{{ item.walg.recovery_target_time | replace(\"'\", '') }}"
+{% endif %}
+{% else %}
     initdb:
     - encoding: UTF8
     - data-checksums
+{% endif %}
 
 postgresql:
     listen: {{ postgres_listen_address }}:{{ postgres_listen_port }}
