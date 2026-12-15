@@ -15,7 +15,11 @@
 - name: Run wal-g precheck checks
   when: _pre_walg_enabled | bool
   block:
-    # Вычисляем путь до PGDATA на хосте (учитывая маунт database_dir -> /patroni_db)
+    # 1. Пересчёт путей контейнера в пути хоста:
+    # В переменных роли postgres_data_dir (/patroni_db/postgresql/data) и file_prefix (/patroni_db/walg_backups)
+    # заданы относительно точки монтирования внутри контейнера (/patroni_db -> database_dir).
+    # На этапе precheck контейнер может ещё не существовать, поэтому отрезаем '/patroni_db' и склеиваем
+    # с database_dir, чтобы проверить реальные каталоги прямо на файловой системе хоста.
     - name: Compute host PGDATA path
       ansible.builtin.set_fact:
         _pgdata_host_dir: "{{ (cluster_item.database_dir | regex_replace('/+$', '')) ~ (postgres_data_dir | regex_replace('^/patroni_db', '')) }}"
@@ -42,8 +46,10 @@
       ansible.builtin.set_fact:
         _db_is_empty: "{{ (not _pgdata_stat.stat.exists) or (_pgdata_find.matched | default(0) == 0) }}"
 
-    # Проверяем, не запущен ли уже этот контейнер с тем же самым бакетом/префиксом
-    # Это нужно для идемпотентности повторных запусков плейбука на живом кластере
+    # 2. Проверка уже работающего контейнера и совпадения хранилища (_same_prefix_running):
+    # Получаем инспекцию контейнера Patroni (аналог docker inspect) и сравниваем его текущие env-переменные
+    # с заданным в Ansible WALG_S3_PREFIX / WALG_FILE_PREFIX. Это позволяет отличить конфликт «непустая БД + чужой бакет»
+    # от штатного повторного запуска плейбука на уже работающем с этим бакетом кластере.
     - name: Inspect existing patroni container
       community.docker.docker_container_info:
         name: "{{ cluster_item.container_name }}"
@@ -58,7 +64,10 @@
       ansible.builtin.set_fact:
         _same_prefix_running: "{{ _c_running and _match_s3 and _match_file }}"
 
-    # Если контейнер запущен с тем же префиксом — проверяем совпадение режима (archive_mode on vs restore_only off)
+    # 3. Дополнительная проверка режима архивации (_already_configured):
+    # Одного совпадения бакета недостаточно — например, вчера ноду могли поднять в restore_only (archive_mode=off),
+    # а сегодня снять флаг restore_only и попытаться писать в тот же непустой бакет.
+    # Опрашиваем /config у работающего Patroni и проверяем, совпадает ли текущий archive_mode ('on'/'off') с ожидаемым.
     - name: Fetch current archive_mode from running Patroni API
       ansible.builtin.uri:
         url: "http://127.0.0.1:{{ cluster_item.patroni_connect_port }}/config"
@@ -88,7 +97,7 @@
         - cluster_item.walg.s3_prefix | length == 0
         - cluster_item.walg.file_prefix.startswith('/patroni_db')
 
-    # Если используется S3 или локальный каталог существует — проверяем список бэкапов через wal-g
+    # Формируем env-переменные для одноразовой проверки хранилища (без пустых ключей)
     - name: Form environment for precheck wal-g container
       vars:
         _opt_map:
@@ -102,6 +111,10 @@
       ansible.builtin.set_fact:
         _pre_walg_env: "{{ _opt_map | dict2items | rejectattr('value', 'equalto', '') | items2dict }}"
 
+    # 4. Зачем запускается временный контейнер для wal-g backup-list:
+    # На хосте бинарник wal-g не установлен (он есть только внутри Docker-образа), а основной контейнер patroni
+    # на момент precheck может быть ещё не создан или запущен со старыми env-переменными (без новых ключей S3).
+    # Одноразовый контейнер с cleanup=true и changed_when=false проверяет доступность S3 и наличие бэкапов (base_*).
     - name: Run temporary container to list existing wal-g backups
       community.docker.docker_container:
         name: "walg_precheck_{{ cluster_item.container_name }}"
@@ -130,18 +143,18 @@
     # Матрица принятия решений (состояние БД x состояние бакета x restore_only / force):
     #
     # 1. Если включён restore_only=true (только восстановление, без записи в бакет):
-    #    - бакет пустой                                 -> fail_empty_bucket_for_restore (восстанавливать нечего)
-    #    - БД пустая ИЛИ задан force=true               -> restore_only (восстанавливаем БД, архивацию отключаем)
-    #    - БД не пустая, но уже работает в restore_only -> keep (идемпотентный повторный прогон)
-    #    - БД не пустая, force=false                    -> fail_nonempty_db_restore_only (защита живой БД)
+    #    - бакет пустой                                                 -> fail_empty_bucket_for_restore (восстанавливать нечего)
+    #    - БД пустая ИЛИ задан force=true                               -> restore_only (очищаем при force и восстанавливаем БД, архивацию отключаем)
+    #    - БД не пустая, но контейнер уже работает в restore_only       -> keep (идемпотентный повторный прогон)
+    #    - БД не пустая, force=false                                    -> fail_nonempty_db_restore_only (защита живой БД)
     #
     # 2. Если restore_only=false (штатная работа кластера с записью в бакет):
-    #    - БД пустая     + бакет пустой                 -> bootstrap (чистая инициализация + запись в бакет)
-    #    - БД пустая     + бакет не пустой              -> restore_and_archive (восстановление + запись в тот же бакет)
-    #    - БД не пустая  + бакет пустой                 -> archive_existing (не трогаем БД, включаем выгрузку в бакет)
-    #    - БД не пустая  + бакет не пустой + force=true -> restore_and_archive (сброс БД/ключа Consul + восстановление)
-    #    - БД не пустая  + бакет не пустой + уже тот же -> keep (идемпотентный повторный прогон)
-    #    - БД не пустая  + бакет не пустой + force=false-> fail_nonempty_db_and_bucket (защита от перезаписи/конфликта)
+    #    - БД пустая     + бакет пустой                                 -> bootstrap (чистая инициализация + запись в бакет)
+    #    - БД пустая     + бакет не пустой                              -> restore_and_archive (восстановление + запись в тот же бакет)
+    #    - БД не пустая  + бакет пустой                                 -> archive_existing (не трогаем БД, включаем выгрузку в бакет)
+    #    - БД не пустая  + бакет не пустой + force=true                 -> restore_and_archive (сброс БД и ключа Consul + восстановление из бакета)
+    #    - БД не пустая  + бакет не пустой + уже тот же бакет и режим   -> keep (идемпотентный повторный прогон без изменений)
+    #    - БД не пустая  + бакет не пустой + force=false                -> fail_nonempty_db_and_bucket (защита от перезаписи/конфликта)
     - name: Evaluate wal-g precheck matrix
       ansible.builtin.set_fact:
         _walg_decision: >-
