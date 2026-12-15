@@ -1,0 +1,107 @@
+---
+- name: Compute wal-g flags for {{ cluster_item.service_name }}
+  ansible.builtin.set_fact:
+    _walg_enabled: "{{ (cluster_item.walg.s3_prefix | length > 0) or (cluster_item.walg.file_prefix | length > 0) }}"
+    _walg_archive_enabled: "{{ ((cluster_item.walg.s3_prefix | length > 0) or (cluster_item.walg.file_prefix | length > 0)) and not (cluster_item.walg.restore_only | bool) }}"
+
+- name: Ensure wal-g backup log directory exists
+  become: yes
+  ansible.builtin.file:
+    path: "{{ cluster_item.walg.backup_log_dir }}"
+    state: directory
+    mode: "0755"
+    owner: root
+    group: root
+  when: _walg_archive_enabled | bool
+
+- name: Configure wal-g backup cron job
+  become: yes
+  ansible.builtin.cron:
+    name: "patroni wal-g backup {{ cluster_item.service_name }}"
+    minute: "{{ cluster_item.walg.backup_cron_schedule.split()[0] }}"
+    hour: "{{ cluster_item.walg.backup_cron_schedule.split()[1] }}"
+    day: "{{ cluster_item.walg.backup_cron_schedule.split()[2] }}"
+    month: "{{ cluster_item.walg.backup_cron_schedule.split()[3] }}"
+    weekday: "{{ cluster_item.walg.backup_cron_schedule.split()[4] }}"
+    user: root
+    job: "/usr/local/bin/patroni-walg-backup.sh {{ cluster_item.container_name }} {{ cluster_item.patroni_connect_port }} backup >> {{ cluster_item.walg.backup_log_dir }}/walg_backup_{{ cluster_item.service_name }}.log 2>&1"
+    state: "{{ 'present' if (_walg_archive_enabled and (cluster_item.walg.backup_cron_enabled | bool)) else 'absent' }}"
+
+- name: Configure wal-g delete cron job
+  become: yes
+  ansible.builtin.cron:
+    name: "patroni wal-g delete {{ cluster_item.service_name }}"
+    minute: "{{ cluster_item.walg.delete_cron_schedule.split()[0] }}"
+    hour: "{{ cluster_item.walg.delete_cron_schedule.split()[1] }}"
+    day: "{{ cluster_item.walg.delete_cron_schedule.split()[2] }}"
+    month: "{{ cluster_item.walg.delete_cron_schedule.split()[3] }}"
+    weekday: "{{ cluster_item.walg.delete_cron_schedule.split()[4] }}"
+    user: root
+    job: "/usr/local/bin/patroni-walg-backup.sh {{ cluster_item.container_name }} {{ cluster_item.patroni_connect_port }} delete {{ cluster_item.walg.retention_days }} >> {{ cluster_item.walg.backup_log_dir }}/walg_delete_{{ cluster_item.service_name }}.log 2>&1"
+    state: "{{ 'present' if (_walg_archive_enabled and (cluster_item.walg.delete_cron_enabled | bool)) else 'absent' }}"
+
+- name: Wait for Patroni REST API and fetch current DCS config
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ cluster_item.patroni_connect_port }}/config"
+    method: GET
+    return_content: true
+    status_code: 200
+  register: _patroni_dcs_config
+  retries: 15
+  delay: 2
+  until: _patroni_dcs_config.status == 200
+
+- name: Determine desired and current archive settings
+  vars:
+    _cur_params: "{{ _patroni_dcs_config.json.postgresql.parameters | default({}) }}"
+    _raw_mode: "{{ _cur_params.archive_mode | default('off') }}"
+  ansible.builtin.set_fact:
+    _cur_archive_mode: "{{ 'on' if (_raw_mode is sameas true or (_raw_mode | string | lower == 'on')) else 'off' }}"
+    _cur_archive_command: "{{ _cur_params.archive_command | default('') }}"
+    _cur_archive_timeout: "{{ _cur_params.archive_timeout | default('') | string }}"
+    _des_archive_mode: "{{ 'on' if (_walg_archive_enabled | bool) else 'off' }}"
+    _des_archive_command: "wal-g wal-push %p"
+    _des_archive_timeout: "{{ cluster_item.walg.archive_timeout | string }}"
+
+- name: Patch archive parameters in Patroni DCS if needed
+  vars:
+    _patch_params: "{{ {
+        'archive_mode': 'on',
+        'archive_timeout': (cluster_item.walg.archive_timeout | int),
+        'archive_command': _des_archive_command
+      } if (_walg_archive_enabled | bool) else {
+        'archive_mode': 'off'
+      } }}"
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ cluster_item.patroni_connect_port }}/config"
+    method: PATCH
+    body_format: json
+    body:
+      postgresql:
+        parameters: "{{ _patch_params }}"
+    status_code: 200
+  register: _patroni_dcs_patch
+  when: >
+    (_cur_archive_mode != _des_archive_mode) or
+    (_walg_archive_enabled | bool and (
+      (_cur_archive_command != _des_archive_command) or
+      (_cur_archive_timeout != _des_archive_timeout)
+    ))
+
+- name: Check if PostgreSQL restart is pending in Patroni
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ cluster_item.patroni_connect_port }}/patroni"
+    method: GET
+    return_content: true
+    status_code: [200, 503]
+  register: _patroni_state
+  when: _patroni_dcs_patch is changed
+
+- name: Restart PostgreSQL via Patroni if pending_restart
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ cluster_item.patroni_connect_port }}/restart"
+    method: POST
+    status_code: 200
+  when:
+    - _patroni_dcs_patch is changed
+    - _patroni_state.json.pending_restart | default(false) | bool

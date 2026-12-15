@@ -83,3 +83,14 @@
     apply:
       tags: patroni
   tags: patroni
+
+- name: Include wal-g configuration tasks
+  include_tasks:
+    file: "configure_walg.yml"
+    apply:
+      tags:
+        - patroni
+        - walg
+  tags:
+    - patroni
+    - walg

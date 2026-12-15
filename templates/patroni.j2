@@ -1,3 +1,15 @@
+{% set _walg_enabled = (item.walg.s3_prefix | length > 0) or (item.walg.file_prefix | length > 0) %}
+{% set _walg_archive_enabled = _walg_enabled and not (item.walg.restore_only | bool) %}
+{% set _dcs_dict = (item.dsc_config | from_yaml) if (item.dsc_config is string) else item.dsc_config %}
+{% set _archive_params = {
+  'archive_mode': 'on',
+  'archive_timeout': item.walg.archive_timeout | int,
+  'archive_command': 'wal-g wal-push %p'
+} if _walg_archive_enabled else {
+  'archive_mode': 'off'
+} %}
+{% set _merged_params = (_dcs_dict.dcs.postgresql.parameters | default({})) | combine(_archive_params) %}
+{% set _merged_dcs = _dcs_dict | combine({'dcs': {'postgresql': {'parameters': _merged_params}}}, recursive=True) %}
 scope: {{ item.cluster_name }}
 
 restapi:
@@ -10,7 +22,7 @@ consul:
     protocol: http
 
 bootstrap:
-    {{ item.dsc_config|indent(4) }}
+    {{ _merged_dcs | to_nice_yaml(indent=4) | trim | indent(4) }}
 
     initdb:
     - encoding: UTF8

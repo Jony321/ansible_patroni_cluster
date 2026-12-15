@@ -1,0 +1,16 @@
+---
+- name: Install patroni wal-g backup wrapper script
+  become: yes
+  ansible.builtin.copy:
+    src: "patroni-walg-backup.sh"
+    dest: "/usr/local/bin/patroni-walg-backup.sh"
+    mode: "0755"
+    owner: root
+    group: root
+
+- name: Configure wal-g per cluster
+  ansible.builtin.include_tasks: "configure_walg_cluster.yml"
+  loop: "{{ patroni_cluster_list }}"
+  loop_control:
+    loop_var: cluster_item
+    label: "{{ cluster_item.service_name }}"
