@@ -2,7 +2,7 @@
 - name: Start docker consul container
   community.docker.docker_compose_v2:
     state: present
-    project_name: patroni_cluster
+    project_name: "{{ consul_compose_project_name }}"
     definition:
       services:
         consul:

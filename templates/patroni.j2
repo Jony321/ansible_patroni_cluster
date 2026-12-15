@@ -16,22 +16,15 @@ bootstrap:
     - encoding: UTF8
     - data-checksums
 
-
-    users:
-        admin:
-            password: {{ patroni_admin_password }}
-            options:
-                - createrole
-                - createdb
-
-
-
 postgresql:
     listen: {{ postgres_listen_address }}:{{ postgres_listen_port }}
     connect_address: {{ item.host_ip }}:{{ item.postgres_connect_port }}
     config_dir: {{ postgres_config_dir }}
     data_dir: {{ postgres_data_dir }}
-    pg_hba: {{ item.pg_hba }}
+    pg_hba:
+{% for hba_rule in item.pg_hba %}
+    - {{ hba_rule }}
+{% endfor %}
     authentication:
         replication:
             username: {{ item.replication_username }}
