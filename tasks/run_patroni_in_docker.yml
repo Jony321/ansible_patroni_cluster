@@ -1,7 +1,9 @@
 ---
 - name: Start docker patroni container
   vars:
+    # Включаем интеграцию с wal-g, если задан S3-бакет или локальный каталог
     walg_enabled: "{{ (item.walg.s3_prefix | length > 0) or (item.walg.file_prefix | length > 0) }}"
+    # Базовые переменные для работы wal-g/psql внутри контейнера без передачи паролей в CLI cron
     walg_base_env: "{{ {
         'PGHOST': '127.0.0.1',
         'PGPORT': (postgres_listen_port | string),
@@ -11,6 +13,7 @@
         'WALG_COMPRESSION_METHOD': item.walg.compression_method,
         'WALG_DELTA_MAX_STEPS': (item.walg.delta_max_steps | string)
       } if walg_enabled else {} }}"
+    # Опциональные параметры хранилища и алертинга (булево приводим к 'true' для AWS SDK)
     walg_optional_map:
       WALG_S3_PREFIX: "{{ item.walg.s3_prefix }}"
       WALG_FILE_PREFIX: "{{ item.walg.file_prefix }}"
@@ -20,6 +23,7 @@
       AWS_REGION: "{{ item.walg.aws_region }}"
       AWS_S3_FORCE_PATH_STYLE: "{{ 'true' if (item.walg.aws_s3_force_path_style is sameas true) else (item.walg.aws_s3_force_path_style | string) }}"
       APPRISE_TARGET: "{{ item.walg.apprise_target }}"
+    # Отбрасываем пустые переменные, чтобы не передавать в контейнер пустые AWS_ENDPOINT="" и т.п.
     walg_optional_env: "{{ (walg_optional_map | dict2items | rejectattr('value', 'equalto', '') | items2dict) if walg_enabled else {} }}"
   community.docker.docker_compose_v2:
     state: present

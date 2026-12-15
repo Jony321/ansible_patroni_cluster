@@ -1,9 +1,11 @@
 ---
+# Вычисляем флаги активности wal-g и архивации WAL для текущего кластера
 - name: Compute wal-g flags for {{ cluster_item.service_name }}
   ansible.builtin.set_fact:
     _walg_enabled: "{{ (cluster_item.walg.s3_prefix | length > 0) or (cluster_item.walg.file_prefix | length > 0) }}"
     _walg_archive_enabled: "{{ ((cluster_item.walg.s3_prefix | length > 0) or (cluster_item.walg.file_prefix | length > 0)) and not (cluster_item.walg.restore_only | bool) }}"
 
+# Каталог для логов cron-задач на хосте
 - name: Ensure wal-g backup log directory exists
   become: yes
   ansible.builtin.file:
@@ -14,6 +16,7 @@
     group: root
   when: _walg_archive_enabled | bool
 
+# Cron-задачи снимаются автоматически, если wal-g выключен или включён режим restore_only
 - name: Configure wal-g backup cron job
   become: yes
   ansible.builtin.cron:
@@ -40,6 +43,8 @@
     job: "/usr/local/bin/patroni-walg-backup.sh {{ cluster_item.container_name }} {{ cluster_item.patroni_connect_port }} delete {{ cluster_item.walg.retention_days }} >> {{ cluster_item.walg.backup_log_dir }}/walg_delete_{{ cluster_item.service_name }}.log 2>&1"
     state: "{{ 'present' if (_walg_archive_enabled and (cluster_item.walg.delete_cron_enabled | bool)) else 'absent' }}"
 
+# На уже работающем кластере параметры из patroni.yml (bootstrap.dcs) не перечитываются,
+# поэтому синхронизируем archive_mode/archive_command напрямую через DCS API Patroni
 - name: Wait for Patroni REST API and fetch current DCS config
   ansible.builtin.uri:
     url: "http://127.0.0.1:{{ cluster_item.patroni_connect_port }}/config"
@@ -51,6 +56,7 @@
   delay: 2
   until: _patroni_dcs_config.status == 200
 
+# Нормализуем текущие и желаемые настройки (учитывая, что YAML может вернуть 'on' как булево True)
 - name: Determine desired and current archive settings
   vars:
     _cur_params: "{{ _patroni_dcs_config.json.postgresql.parameters | default({}) }}"
@@ -63,6 +69,7 @@
     _des_archive_command: "wal-g wal-push %p"
     _des_archive_timeout: "{{ cluster_item.walg.archive_timeout | string }}"
 
+# Обновляем параметры в DCS только при расхождении; changed_when нужен для запуска проверки рестарта ниже
 - name: Patch archive parameters in Patroni DCS if needed
   vars:
     _patch_params: "{{ {
@@ -89,6 +96,7 @@
       (_cur_archive_timeout != _des_archive_timeout)
     ))
 
+# Смена archive_mode (off <-> on) в PostgreSQL требует рестарта инстанса (pending_restart: true)
 - name: Check if PostgreSQL restart is pending in Patroni
   ansible.builtin.uri:
     url: "http://127.0.0.1:{{ cluster_item.patroni_connect_port }}/patroni"

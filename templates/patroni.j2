@@ -1,6 +1,9 @@
+{# Проверяем, включён ли wal-g (задан S3 или локальный путь) и не запрещена ли запись флагом restore_only #}
 {% set _walg_enabled = (item.walg.s3_prefix | length > 0) or (item.walg.file_prefix | length > 0) %}
 {% set _walg_archive_enabled = _walg_enabled and not (item.walg.restore_only | bool) %}
+{# Парсим многострочную строку dsc_config в словарь, чтобы безопасно дописать параметры архивации к уже заданным #}
 {% set _dcs_dict = (item.dsc_config | from_yaml) if (item.dsc_config is string) else item.dsc_config %}
+{# При archive_mode=on PostgreSQL архивирует WAL только на мастере; при restore_only архивацию отключаем #}
 {% set _archive_params = {
   'archive_mode': 'on',
   'archive_timeout': item.walg.archive_timeout | int,
@@ -8,6 +11,7 @@
 } if _walg_archive_enabled else {
   'archive_mode': 'off'
 } %}
+{# Объединяем пользовательские параметры PostgreSQL с параметрами архивации и вкладываем обратно в dcs #}
 {% set _merged_params = (_dcs_dict.dcs.postgresql.parameters | default({})) | combine(_archive_params) %}
 {% set _merged_dcs = _dcs_dict | combine({'dcs': {'postgresql': {'parameters': _merged_params}}}, recursive=True) %}
 scope: {{ item.cluster_name }}
