@@ -81,6 +81,7 @@
         parameters: "{{ _patch_params }}"
     status_code: 200
   register: _patroni_dcs_patch
+  changed_when: true
   when: >
     (_cur_archive_mode != _des_archive_mode) or
     (_walg_archive_enabled | bool and (
