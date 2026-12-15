@@ -7,6 +7,15 @@
     label: "{{ item.service_name | default('patroni') }}"
   tags: always
 
+- name: Ensure docker network exists
+  community.docker.docker_network:
+    name: "{{ cluster_docker_network_name }}"
+    state: present
+  when: cluster_manage_docker_network | bool
+  tags:
+    - consul
+    - patroni
+
 - name: Include docker-related consul task
   include_tasks:
     file: "run_consul_in_docker.yml"

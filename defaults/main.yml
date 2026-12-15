@@ -1,6 +1,7 @@
 ---
 #Common
 postgres_user_uid: 70
+cluster_manage_docker_network: false # For creating {{ cluster_docker_network_name }} automatically set "true".
 cluster_docker_network_name: default_patroni_cluster
 cluster_database_dir: /var/lib/postgres/
 cluster_timezone: UTC
