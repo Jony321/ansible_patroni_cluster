@@ -19,7 +19,7 @@
           'volumes': [
             item.database_dir ~ ':/patroni_db',
             item.config_dir ~ '/patroni.yml:/patroni.yml'
-          ] | union(item.extra_volumes))
+          ] | union(item.extra_volumes)
         } } }}"
       networks:
         default:
