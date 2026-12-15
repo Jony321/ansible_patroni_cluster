@@ -12,6 +12,19 @@
     label: "{{ item.service_name | default('patroni') }}"
   tags: always
 
+- name: Run wal-g precheck
+  include_tasks:
+    file: "precheck_walg.yml"
+    apply:
+      tags:
+        - patroni
+        - walg
+        - precheck
+  tags:
+    - patroni
+    - walg
+    - precheck
+
 - name: Ensure docker network exists
   community.docker.docker_network:
     name: "{{ cluster_docker_network_name }}"

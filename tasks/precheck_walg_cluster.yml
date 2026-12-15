@@ -1,0 +1,185 @@
+---
+# Определяем, включён ли wal-g для кластера; если нет — пропускаем все проверки бакета
+- name: Check if wal-g is enabled for {{ cluster_item.service_name }}
+  ansible.builtin.set_fact:
+    _pre_walg_enabled: "{{ (cluster_item.walg.s3_prefix | length > 0) or (cluster_item.walg.file_prefix | length > 0) }}"
+    _pre_walg_restore_only: "{{ cluster_item.walg.restore_only | bool }}"
+    _pre_walg_force: "{{ cluster_item.walg.force | bool }}"
+
+- name: Set disabled wal-g plan when wal-g is not configured
+  ansible.builtin.set_fact:
+    walg_cluster_plans: "{{ walg_cluster_plans | combine({ cluster_item.service_name: 'disabled' }) }}"
+  when: not (_pre_walg_enabled | bool)
+
+# Основной блок проверок выполняется только при включённом wal-g
+- name: Run wal-g precheck checks
+  when: _pre_walg_enabled | bool
+  block:
+    # Вычисляем путь до PGDATA на хосте (учитывая маунт database_dir -> /patroni_db)
+    - name: Compute host PGDATA path
+      ansible.builtin.set_fact:
+        _pgdata_host_dir: "{{ (cluster_item.database_dir | regex_replace('/+$', '')) ~ (postgres_data_dir | regex_replace('^/patroni_db', '')) }}"
+        _file_prefix_host_dir: "{{ ((cluster_item.database_dir | regex_replace('/+$', '')) ~ (cluster_item.walg.file_prefix | regex_replace('^/patroni_db', ''))) if (cluster_item.walg.file_prefix | length > 0) else '' }}"
+
+    # Проверяем наличие и наполненность каталога PGDATA на хосте
+    - name: Check if PGDATA directory exists on host
+      become: yes
+      ansible.builtin.stat:
+        path: "{{ _pgdata_host_dir }}"
+      register: _pgdata_stat
+
+    - name: Check if PGDATA directory contains files
+      become: yes
+      ansible.builtin.find:
+        paths: "{{ _pgdata_host_dir }}"
+        file_type: any
+        hidden: true
+        excludes: "lost+found"
+      register: _pgdata_find
+      when: _pgdata_stat.stat.exists
+
+    - name: Set local DB emptiness flag
+      ansible.builtin.set_fact:
+        _db_is_empty: "{{ (not _pgdata_stat.stat.exists) or (_pgdata_find.matched | default(0) == 0) }}"
+
+    # Проверяем, не запущен ли уже этот контейнер с тем же самым бакетом/префиксом
+    # Это нужно для идемпотентности повторных запусков плейбука на живом кластере
+    - name: Inspect existing patroni container
+      community.docker.docker_container_info:
+        name: "{{ cluster_item.container_name }}"
+      register: _precheck_container
+
+    - name: Check if running container already uses the same wal-g prefix
+      vars:
+        _c_env: "{{ _precheck_container.container.Config.Env | default([]) }}"
+        _c_running: "{{ _precheck_container.exists and (_precheck_container.container.State.Running | default(false)) }}"
+        _match_s3: "{{ (cluster_item.walg.s3_prefix | length == 0) or (('WALG_S3_PREFIX=' ~ cluster_item.walg.s3_prefix) in _c_env) }}"
+        _match_file: "{{ (cluster_item.walg.file_prefix | length == 0) or (('WALG_FILE_PREFIX=' ~ cluster_item.walg.file_prefix) in _c_env) }}"
+      ansible.builtin.set_fact:
+        _same_prefix_running: "{{ _c_running and _match_s3 and _match_file }}"
+
+    # Если контейнер запущен с тем же префиксом — проверяем совпадение режима (archive_mode on vs restore_only off)
+    - name: Fetch current archive_mode from running Patroni API
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ cluster_item.patroni_connect_port }}/config"
+        method: GET
+        return_content: true
+        status_code: 200
+        timeout: 5
+      register: _pre_patroni_cfg
+      failed_when: false
+      when: _same_prefix_running | bool
+
+    - name: Determine if cluster is already configured in the same wal-g mode
+      vars:
+        _raw_mode: "{{ _pre_patroni_cfg.json.postgresql.parameters.archive_mode | default('off') }}"
+        _cur_mode: "{{ 'on' if (_raw_mode is sameas true or (_raw_mode | string | lower == 'on')) else 'off' }}"
+        _expected_mode: "{{ 'off' if (_pre_walg_restore_only | bool) else 'on' }}"
+      ansible.builtin.set_fact:
+        _already_configured: "{{ (_same_prefix_running | bool) and ((_pre_patroni_cfg.status | default(0)) == 200) and (_cur_mode == _expected_mode) }}"
+
+    # Для локального WALG_FILE_PREFIX проверяем, существует ли каталог на хосте
+    - name: Check local wal-g backup directory if file_prefix is used
+      become: yes
+      ansible.builtin.stat:
+        path: "{{ _file_prefix_host_dir }}"
+      register: _file_prefix_stat
+      when:
+        - cluster_item.walg.s3_prefix | length == 0
+        - cluster_item.walg.file_prefix.startswith('/patroni_db')
+
+    # Если используется S3 или локальный каталог существует — проверяем список бэкапов через wal-g
+    - name: Form environment for precheck wal-g container
+      vars:
+        _opt_map:
+          WALG_S3_PREFIX: "{{ cluster_item.walg.s3_prefix }}"
+          WALG_FILE_PREFIX: "{{ cluster_item.walg.file_prefix }}"
+          AWS_ACCESS_KEY_ID: "{{ cluster_item.walg.aws_access_key_id }}"
+          AWS_SECRET_ACCESS_KEY: "{{ cluster_item.walg.aws_secret_access_key }}"
+          AWS_ENDPOINT: "{{ cluster_item.walg.aws_endpoint }}"
+          AWS_REGION: "{{ cluster_item.walg.aws_region }}"
+          AWS_S3_FORCE_PATH_STYLE: "{{ 'true' if (cluster_item.walg.aws_s3_force_path_style is sameas true) else (cluster_item.walg.aws_s3_force_path_style | string) }}"
+      ansible.builtin.set_fact:
+        _pre_walg_env: "{{ _opt_map | dict2items | rejectattr('value', 'equalto', '') | items2dict }}"
+
+    - name: Run temporary container to list existing wal-g backups
+      community.docker.docker_container:
+        name: "walg_precheck_{{ cluster_item.container_name }}"
+        image: "{{ cluster_item.image_name }}"
+        entrypoint: ["/usr/local/bin/wal-g"]
+        command: ["backup-list"]
+        user: "{{ postgres_user_uid | string }}"
+        env: "{{ _pre_walg_env }}"
+        volumes: "{{ [cluster_item.database_dir ~ ':/patroni_db'] if (cluster_item.walg.file_prefix | length > 0) else [] }}"
+        detach: false
+        cleanup: true
+        state: started
+      register: _walg_list_res
+      failed_when: (_walg_list_res.status | default(0)) != 0
+      when: >
+        (cluster_item.walg.s3_prefix | length > 0) or
+        (_file_prefix_stat.stat.exists | default(true))
+
+    - name: Set bucket emptiness flag
+      vars:
+        _list_out: "{{ _walg_list_res.container.Output | default('') }}"
+      ansible.builtin.set_fact:
+        _bucket_is_empty: "{{ true if (_walg_list_res is skipped) else (_list_out is not search('(^|\\n)base_')) }}"
+
+    # Вычисляем итоговое действие по матрице требований
+    - name: Evaluate wal-g precheck matrix
+      ansible.builtin.set_fact:
+        _walg_decision: >-
+          {%- if _pre_walg_restore_only | bool -%}
+            {%- if _bucket_is_empty | bool -%}
+              fail_empty_bucket_for_restore
+            {%- elif (_db_is_empty | bool) or (_pre_walg_force | bool) -%}
+              restore_only
+            {%- elif _already_configured | bool -%}
+              keep
+            {%- else -%}
+              fail_nonempty_db_restore_only
+            {%- endif -%}
+          {%- else -%}
+            {%- if (_db_is_empty | bool) and (_bucket_is_empty | bool) -%}
+              bootstrap
+            {%- elif (_db_is_empty | bool) and (not (_bucket_is_empty | bool)) -%}
+              restore_and_archive
+            {%- elif (not (_db_is_empty | bool)) and (_bucket_is_empty | bool) -%}
+              archive_existing
+            {%- elif _pre_walg_force | bool -%}
+              restore_and_archive
+            {%- elif _already_configured | bool -%}
+              keep
+            {%- else -%}
+              fail_nonempty_db_and_bucket
+            {%- endif -%}
+          {%- endif -%}
+
+    - name: Normalize wal-g precheck decision
+      ansible.builtin.set_fact:
+        _walg_decision: "{{ _walg_decision | trim }}"
+
+    # Падаем на precheck с понятной причиной, если комбинация недопустима
+    - name: Fail when restore_only is set but wal-g bucket is empty
+      ansible.builtin.fail:
+        msg: "Precheck failed for {{ cluster_item.service_name }}: walg_restore_only=true, но в хранилище нет ни одного бэкапа."
+      when: _walg_decision == 'fail_empty_bucket_for_restore'
+
+    - name: Fail when restore_only is set on non-empty DB without force
+      ansible.builtin.fail:
+        msg: "Precheck failed for {{ cluster_item.service_name }}: walg_restore_only=true, но локальная БД не пустая ({{ _pgdata_host_dir }}). Укажите walg_force=true для перезаписи."
+      when: _walg_decision == 'fail_nonempty_db_restore_only'
+
+    - name: Fail when both DB and wal-g bucket are non-empty without force
+      ansible.builtin.fail:
+        msg: "Precheck failed for {{ cluster_item.service_name }}: локальная БД не пустая И в хранилище wal-g уже есть бэкапы, но walg_force=false. Укажите walg_force=true для восстановления из бакета или используйте пустой бакет."
+      when: _walg_decision == 'fail_nonempty_db_and_bucket'
+
+    - name: Save wal-g plan for {{ cluster_item.service_name }}
+      ansible.builtin.set_fact:
+        walg_cluster_plans: "{{ walg_cluster_plans | combine({ cluster_item.service_name: _walg_decision }) }}"
+
+    - name: Show wal-g precheck decision
+      ansible.builtin.debug:
+        msg: "wal-g precheck for {{ cluster_item.service_name }}: db_empty={{ _db_is_empty }}, bucket_empty={{ _bucket_is_empty }}, already_configured={{ _already_configured }}, plan={{ _walg_decision }}"

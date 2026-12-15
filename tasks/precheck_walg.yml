@@ -1,0 +1,13 @@
+---
+# Инициализируем словарь с итоговыми планами действий wal-g по каждому кластеру
+- name: Initialize wal-g precheck plans
+  ansible.builtin.set_fact:
+    walg_cluster_plans: {}
+
+# Выполняем precheck по каждому кластеру из списка
+- name: Run wal-g precheck per cluster
+  ansible.builtin.include_tasks: "precheck_walg_cluster.yml"
+  loop: "{{ patroni_cluster_list }}"
+  loop_control:
+    loop_var: cluster_item
+    label: "{{ cluster_item.service_name }}"
