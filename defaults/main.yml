@@ -78,6 +78,30 @@ patroni_cluster_defaults:
   postgres_connect_port: "{{ postgres_connect_port }}"    # need to change
   dsc_config: "{{ dsc_config }}"
   tags: "{{ patroni_tags }}"
+  walg:
+    s3_prefix: "{{ walg_s3_prefix }}"
+    file_prefix: "{{ walg_file_prefix }}"
+    restore_only: "{{ walg_restore_only }}"
+    force: "{{ walg_force }}"
+    aws_access_key_id: "{{ walg_aws_access_key_id }}"
+    aws_secret_access_key: "{{ walg_aws_secret_access_key }}"
+    aws_endpoint: "{{ walg_aws_endpoint }}"
+    aws_region: "{{ walg_aws_region }}"
+    aws_s3_force_path_style: "{{ walg_aws_s3_force_path_style }}"
+    compression_method: "{{ walg_compression_method }}"
+    delta_max_steps: "{{ walg_delta_max_steps }}"
+    archive_timeout: "{{ walg_archive_timeout }}"
+    restore_name: "{{ walg_restore_name }}"
+    recovery_target_action: "{{ walg_recovery_target_action }}"
+    recovery_target_time: "{{ walg_recovery_target_time }}"
+    recovery_target_timeline: "{{ walg_recovery_target_timeline }}"
+    apprise_target: "{{ walg_apprise_target }}"
+    backup_cron_enabled: "{{ walg_backup_cron_enabled }}"
+    backup_cron_schedule: "{{ walg_backup_cron_schedule }}"
+    delete_cron_enabled: "{{ walg_delete_cron_enabled }}"
+    delete_cron_schedule: "{{ walg_delete_cron_schedule }}"
+    retention_days: "{{ walg_retention_days }}"
+    backup_log_dir: "{{ walg_backup_log_dir }}"
 
 patroni_clusters:
   - cluster_name: "{{ cluster_name }}"
@@ -114,3 +138,28 @@ dsc_postgres_parametrs:
   max_connections: 550
   max_locks_per_transaction: 512
   max_worker_processes: 27
+
+# wal-g
+walg_s3_prefix: ""
+walg_file_prefix: ""
+walg_restore_only: false
+walg_force: false
+walg_aws_access_key_id: ""
+walg_aws_secret_access_key: ""
+walg_aws_endpoint: ""
+walg_aws_region: ""
+walg_aws_s3_force_path_style: ""
+walg_compression_method: "brotli"
+walg_delta_max_steps: 6
+walg_archive_timeout: 3600
+walg_restore_name: "LATEST"
+walg_recovery_target_action: "promote"
+walg_recovery_target_time: ""
+walg_recovery_target_timeline: "latest"
+walg_apprise_target: ""
+walg_backup_cron_enabled: true
+walg_backup_cron_schedule: "0 2 * * *"
+walg_delete_cron_enabled: true
+walg_delete_cron_schedule: "0 1 * * *"
+walg_retention_days: 7
+walg_backup_log_dir: "/var/log/postgresql"
