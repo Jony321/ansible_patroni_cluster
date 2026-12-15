@@ -115,6 +115,7 @@
         cleanup: true
         state: started
       register: _walg_list_res
+      changed_when: false
       failed_when: (_walg_list_res.status | default(0)) != 0
       when: >
         (cluster_item.walg.s3_prefix | length > 0) or
@@ -126,7 +127,21 @@
       ansible.builtin.set_fact:
         _bucket_is_empty: "{{ true if (_walg_list_res is skipped) else (_list_out is not search('(^|\\n)base_')) }}"
 
-    # Вычисляем итоговое действие по матрице требований
+    # Матрица принятия решений (состояние БД x состояние бакета x restore_only / force):
+    #
+    # 1. Если включён restore_only=true (только восстановление, без записи в бакет):
+    #    - бакет пустой                                 -> fail_empty_bucket_for_restore (восстанавливать нечего)
+    #    - БД пустая ИЛИ задан force=true               -> restore_only (восстанавливаем БД, архивацию отключаем)
+    #    - БД не пустая, но уже работает в restore_only -> keep (идемпотентный повторный прогон)
+    #    - БД не пустая, force=false                    -> fail_nonempty_db_restore_only (защита живой БД)
+    #
+    # 2. Если restore_only=false (штатная работа кластера с записью в бакет):
+    #    - БД пустая     + бакет пустой                 -> bootstrap (чистая инициализация + запись в бакет)
+    #    - БД пустая     + бакет не пустой              -> restore_and_archive (восстановление + запись в тот же бакет)
+    #    - БД не пустая  + бакет пустой                 -> archive_existing (не трогаем БД, включаем выгрузку в бакет)
+    #    - БД не пустая  + бакет не пустой + force=true -> restore_and_archive (сброс БД/ключа Consul + восстановление)
+    #    - БД не пустая  + бакет не пустой + уже тот же -> keep (идемпотентный повторный прогон)
+    #    - БД не пустая  + бакет не пустой + force=false-> fail_nonempty_db_and_bucket (защита от перезаписи/конфликта)
     - name: Evaluate wal-g precheck matrix
       ansible.builtin.set_fact:
         _walg_decision: >-
