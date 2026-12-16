@@ -28,6 +28,8 @@ consul:
     port: 8500
     protocol: http
 
+{# Секция bootstrap.dcs применяется Patroni только один раз — при первичной инициализации кластера (пока в Consul нет ключа /service/<cluster_name>). #}
+{# В дальнейшем приоритет всегда имеет динамическая конфигурация в Consul DCS: при рестартах нод patroni.yml её не перетирает. #}
 bootstrap:
     {{ _merged_dcs | to_nice_yaml(indent=4) | trim | indent(4) }}
 

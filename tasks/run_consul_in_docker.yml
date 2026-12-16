@@ -1,4 +1,19 @@
 ---
+# Создаём на хосте каталог для данных Raft и KV-хранилища Consul
+- name: Ensure consul data dir
+  become: yes
+  ansible.builtin.file:
+    path: "{{ consul_data_dir }}"
+    state: directory
+    mode: "0755"
+    owner: root
+    group: root
+
+# Поднимаем контейнер Consul (DCS) с постоянным каталогом для /consul/data.
+# Монтирование каталога хоста сохраняет состояние Raft и KV-ключи Patroni (/service/<cluster_name>)
+# даже при удалении, обновлении образа или пересоздании контейнера Consul.
+# Благодаря этому патчи, внесённые в DCS (через API или patronictl edit-config), не затираются
+# начальным разделом bootstrap.dcs из patroni.yml после полного перезапуска или обновления нод.
 - name: Start docker consul container
   community.docker.docker_compose_v2:
     state: present
@@ -15,6 +30,8 @@
           restart: always
           labels: "{{ consul_docker_labels }}"
           command: "{{ consul_docker_command }}"
+          volumes:
+            - "{{ consul_data_dir }}:/consul/data"
       networks:
         default:
           name: "{{ cluster_docker_network_name }}"

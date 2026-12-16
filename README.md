@@ -50,6 +50,7 @@ Ansible-роль для развёртывания отказоустойчив�
 | `consul_host` | `{{ inventory_hostname }}` | Уникальное имя ноды Consul |
 | `consul_compose_project_name` | `patroni_consul` | Имя Compose-проекта для контейнера Consul |
 | `consul_docker_command` | `... -bootstrap-expect 3 ...` | Команда запуска агента Consul (для 1 ноды меняется на `-bootstrap-expect 1`) |
+| `consul_data_dir` | `/var/lib/consul/` | Каталог на хосте для `/consul/data` (сохраняет Raft и DCS при пересоздании контейнера) |
 
 ### Patroni и PostgreSQL
 | Переменная | По умолчанию | Описание |
@@ -97,6 +98,14 @@ Ansible-роль для развёртывания отказоустойчив�
 3. **Ротация (`FIND_FULL`):**
    * По расписанию `walg_delete_cron_schedule` на мастере выполняется `wal-g delete before FIND_FULL <дата N дней назад> --confirm`.
    * `FIND_FULL` сохраняет полный бэкап, на который опираются свежие инкременты (даже если сам full был создан раньше `walg_retention_days` дней назад), и удаляет старые цепочки целиком только тогда, когда появляется более новый full за пределами окна хранения.
+
+### Приоритет конфигурации: Consul DCS vs `patroni.yml`
+
+1. Секция `bootstrap.dcs` в файле `patroni.yml` используется Patroni **однократно** — только при первичной инициализации нового кластера (когда в Consul ещё нет ключа `/service/<cluster_name>`).
+2. После инициализации кластера единственным источником правды для динамических параметров (`ttl`, `loop_wait`, `max_connections`, `archive_mode`, `archive_command` и др.) является **Consul (DCS)**.
+3. Даже при одновременной остановке и последующем запуске всех 3 нод кластера (как контейнеров `patroni`, так и `consul`) параметры из `patroni.yml` **не перетирают** патчи, внесённые в Consul через `patronictl edit-config` или REST API Patroni.
+4. Для защиты KV-хранилища Consul при обновлении образа или пересоздании самого контейнера `consul` используется каталог на хосте `{{ consul_data_dir }}:/consul/data`.
+   * *Примечание:* при ручном полном сносе стенда для создания кластера Consul с нуля на тех же хостах необходимо очистить не только контейнер, но и этот каталог (`rm -rf /var/lib/consul/*`).
 
 ---
 

@@ -14,6 +14,9 @@ cluster_peer2_ip: 192.168.1.3
 #consul
 consul_host: "{{ inventory_hostname }}"
 consul_compose_project_name: patroni_consul
+# Каталог на хосте для хранения данных Raft и KV-ключей Consul (/consul/data).
+# Защищает динамический конфиг кластера (DCS) от потери при пересоздании/обновлении контейнера Consul.
+consul_data_dir: /var/lib/consul/
 consul_docker_command: "agent -server -advertise {{ cluster_host_ip }} -bootstrap-expect 3 -client 0.0.0.0  -retry-join {{ cluster_peer1_ip }} -retry-join {{ cluster_peer2_ip }}"
 consul_docker_labels:
   - postgres
