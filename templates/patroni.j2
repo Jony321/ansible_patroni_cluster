@@ -32,8 +32,8 @@ bootstrap:
     {{ _merged_dcs | to_nice_yaml(indent=4) | trim | indent(4) }}
 
 {% if _walg_restore_bootstrap %}
-    {# При восстановлении из бакета используем кастомный метод bootstrap вместо initdb #}
-    {# no_params: true запрещает Patroni передавать лишние флаги --scope/--data_dir в команду wal-g #}
+{# При восстановлении из бакета используем кастомный метод bootstrap вместо initdb #}
+{# no_params: true запрещает Patroni передавать лишние флаги --scope/--data_dir в команду wal-g #}
     method: walg
     walg:
         command: sh -c "wal-g backup-fetch {{ postgres_data_dir }} {{ item.walg.restore_name }} && chmod 0700 {{ postgres_data_dir }}"
