@@ -6,8 +6,6 @@
     path: "{{ consul_data_dir }}"
     state: directory
     mode: "0755"
-    owner: root
-    group: root
 
 # Поднимаем контейнер Consul (DCS) с постоянным каталогом для /consul/data.
 # Монтирование каталога хоста сохраняет состояние Raft и KV-ключи Patroni (/service/<cluster_name>)
