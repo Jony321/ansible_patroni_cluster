@@ -24,15 +24,15 @@ fi
 # 3. Запускаем wal-g.sh через exec (подменяем процесс bash, чтобы напрямую вернуть код ошибки в cron)
 case "${ACTION}" in
   backup)
+    # wal-g backup-push сам решает, делать full или delta-бэкап, опираясь на env WALG_DELTA_MAX_STEPS:
+    # если прошлых бэкапов нет или достигнут лимит шагов WALG_DELTA_MAX_STEPS — создаётся full,
+    # в остальные запуски — инкрементальный delta-бэкап (только изменённые страницы БД).
     exec docker exec "${CONTAINER_NAME}" /usr/local/bin/wal-g.sh backup-push /patroni_db/postgresql/data
     ;;
   delete)
-    # Дата отсечки в UTC в ISO-формате для удаления старых бэкапов до ближайшего полного (FIND_FULL)
+    # Удаляем бэкапы старше RETENTION_DAYS, но флаг FIND_FULL гарантирует сохранение последнего full-бэкапа
+    # перед окном хранения (и всех связанных с ним дельт/WAL), чтобы цепочка восстановления оставалась целой.
     CUTOFF_DATE=$(date -u -d "-${RETENTION_DAYS} days" '+%FT%TZ')
     exec docker exec "${CONTAINER_NAME}" /usr/local/bin/wal-g.sh delete before FIND_FULL "${CUTOFF_DATE}" --confirm
-    ;;
-  *)
-    echo "Unknown action: ${ACTION}" >&2
-    exit 1
     ;;
 esac

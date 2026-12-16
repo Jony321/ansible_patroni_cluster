@@ -151,6 +151,10 @@ walg_aws_endpoint: ""
 walg_aws_region: ""
 walg_aws_s3_force_path_style: ""
 walg_compression_method: "brotli"
+# Максимальное число инкрементальных (дельта) бэкапов подряд от одного полного бэкапа.
+# При значении 6: 1-й запуск делает full, следующие 6 — delta, 8-й снова делает full (цикл 7 дней при ежедневном cron).
+# Для схемы «1 full в месяц + ежедневные инкременты» достаточно выставить 29-30.
+# Значение 0 полностью отключает дельты (каждый backup-push будет делать полный бэкап).
 walg_delta_max_steps: 6
 walg_archive_timeout: 3600
 walg_restore_name: "LATEST"
@@ -162,5 +166,8 @@ walg_backup_cron_enabled: true
 walg_backup_cron_schedule: "0 2 * * *"
 walg_delete_cron_enabled: true
 walg_delete_cron_schedule: "0 1 * * *"
+# Срок хранения в днях для `wal-g delete before FIND_FULL`.
+# Утилита удаляет бэкапы старше N дней, но автоматически сохраняет более старый full-бэкап,
+# если от него зависят дельта-бэкапы моложе N дней.
 walg_retention_days: 7
 walg_backup_log_dir: "/var/log/postgresql"
