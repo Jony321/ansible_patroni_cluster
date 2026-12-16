@@ -44,7 +44,7 @@ bootstrap:
             recovery_target_action: {{ item.walg.recovery_target_action }}
             recovery_target_timeline: {{ item.walg.recovery_target_timeline }}
 {% if item.walg.recovery_target_time | length > 0 %}
-            recovery_target_time: "{{ item.walg.recovery_target_time | replace(\"'\", '') }}"
+            recovery_target_time: "{{ item.walg.recovery_target_time | replace("'", '') }}"
 {% endif %}
 {% else %}
     initdb:
