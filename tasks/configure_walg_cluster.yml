@@ -22,7 +22,7 @@
 - name: Configure wal-g backup cron job
   become: yes
   ansible.builtin.cron:
-    name: "patroni wal-g backup {{ cluster_item.service_name }}"
+    name:  "patroni wal-g backup {{ cluster_item.service_name }} (WALG_DELTA_MAX_STEPS is set in container env)"
     minute: "{{ cluster_item.walg.backup_cron_schedule.split()[0] }}"
     hour: "{{ cluster_item.walg.backup_cron_schedule.split()[1] }}"
     day: "{{ cluster_item.walg.backup_cron_schedule.split()[2] }}"
