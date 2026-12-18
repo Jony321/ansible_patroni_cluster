@@ -27,6 +27,10 @@ case "${ACTION}" in
     # wal-g backup-push сам решает, делать full или delta-бэкап, опираясь на env WALG_DELTA_MAX_STEPS:
     # если прошлых бэкапов нет или достигнут лимит шагов WALG_DELTA_MAX_STEPS — создаётся full,
     # в остальные запуски — инкрементальный delta-бэкап (только изменённые страницы БД).
+    #
+    # Параметр WALG_DELTA_MAX_STEPS (схема full/инкремент) не передаётся в строке cron —
+    # он уже проброшен ролью напрямую в env контейнера Patroni (см. tasks/run_patroni_in_docker.yml).
+    # Проверить текущее значение на хосте можно командой: docker exec <container> env | grep WALG_DELTA_MAX_STEPS
     exec docker exec "${CONTAINER_NAME}" /usr/local/bin/wal-g.sh backup-push /patroni_db/postgresql/data
     ;;
   delete)

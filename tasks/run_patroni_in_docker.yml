@@ -3,7 +3,9 @@
   vars:
     # Включаем интеграцию с wal-g, если задан S3-бакет или локальный каталог
     walg_enabled: "{{ (item.walg.s3_prefix | length > 0) or (item.walg.file_prefix | length > 0) }}"
-    # Базовые переменные для работы wal-g/psql внутри контейнера без передачи паролей в CLI cron
+    # Базовые переменные для работы wal-g/psql внутри контейнера без передачи паролей в CLI cron.
+    # WALG_DELTA_MAX_STEPS пробрасывается напрямую в env контейнера — именно он управляет схемой
+    # full/инкремент при запуске backup-push из cron-задачи.
     walg_base_env: "{{ {
         'PGHOST': '127.0.0.1',
         'PGPORT': (postgres_listen_port | string),

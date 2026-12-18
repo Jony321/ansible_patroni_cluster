@@ -16,7 +16,9 @@
     group: root
   when: _walg_archive_enabled | bool
 
-# Cron-задачи снимаются автоматически, если wal-g выключен или включён режим restore_only
+# Cron-задачи снимаются автоматически, если wal-g выключен или включён режим restore_only.
+# Важно: параметр WALG_DELTA_MAX_STEPS (число инкрементов до следующего full) не прописан в строке cron —
+# он пробрасывается ролью напрямую в env контейнера (см. tasks/run_patroni_in_docker.yml).
 - name: Configure wal-g backup cron job
   become: yes
   ansible.builtin.cron:
