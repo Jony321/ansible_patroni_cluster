@@ -7,15 +7,33 @@ PATRONI_PORT="${2:?Patroni port required}"
 ACTION="${3:?Action (backup|delete) required}"
 RETENTION_DAYS="${4:-7}"
 
-# 1. Быстрая проверка через Patroni API (/primary отдаёт HTTP 200 только на лидере)
-if ! curl -sf "http://127.0.0.1:${PATRONI_PORT}/primary" >/dev/null 2>&1; then
-  echo "$(date -Is) [${CONTAINER_NAME}] Node is not primary, skipping wal-g ${ACTION}."
-  exit 0
+# 1. Проверка роли ноды через Patroni REST API (/primary: 200 — лидер, 503 — реплика/не-лидер).
+# Явно различаем ответ реплики (503) и недоступность API (000, таймаут и т.д.), чтобы падение Patroni не маскировалось под skip.
+HTTP_CODE="000"
+if ! HTTP_CODE=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PATRONI_PORT}/primary"); then
+  HTTP_CODE="${HTTP_CODE:-000}"
 fi
 
-# 2. Контрольная проверка в PostgreSQL: t = мастер, f = реплика (режим recovery)
-# Флаги -tAc выводят только чистое значение без заголовков и отступов
-IS_PRIMARY=$(docker exec "${CONTAINER_NAME}" psql -tAc "SELECT NOT pg_is_in_recovery()" 2>/dev/null || echo "f")
+case "${HTTP_CODE}" in
+  200)
+    ;;
+  503)
+    echo "$(date -Is) [${CONTAINER_NAME}] Node is not primary (HTTP 503), skipping wal-g ${ACTION}."
+    exit 0
+    ;;
+  *)
+    echo "$(date -Is) [${CONTAINER_NAME}] Patroni API unreachable or unexpected status (HTTP ${HTTP_CODE}) for wal-g ${ACTION}." >&2
+    exit 1
+    ;;
+esac
+
+# 2. Контрольная проверка в PostgreSQL: t = мастер, f = реплика (режим recovery).
+# Ошибки docker exec / psql не глушатся, чтобы падение контейнера или БД вызывало ошибку cron-задачи.
+if ! IS_PRIMARY=$(docker exec "${CONTAINER_NAME}" psql -tAc "SELECT NOT pg_is_in_recovery()"); then
+  echo "$(date -Is) [${CONTAINER_NAME}] Failed to query PostgreSQL recovery state via docker exec." >&2
+  exit 1
+fi
+
 if [ "${IS_PRIMARY}" != "t" ]; then
   echo "$(date -Is) [${CONTAINER_NAME}] PostgreSQL is in recovery, skipping wal-g ${ACTION}."
   exit 0
@@ -38,5 +56,9 @@ case "${ACTION}" in
     # перед окном хранения (и всех связанных с ним дельт/WAL), чтобы цепочка восстановления оставалась целой.
     CUTOFF_DATE=$(date -u -d "-${RETENTION_DAYS} days" '+%FT%TZ')
     exec docker exec "${CONTAINER_NAME}" /usr/local/bin/wal-g.sh delete before FIND_FULL "${CUTOFF_DATE}" --confirm
+    ;;
+  *)
+    echo "$(date -Is) [${CONTAINER_NAME}] Unknown action '${ACTION}', expected 'backup' or 'delete'." >&2
+    exit 1
     ;;
 esac

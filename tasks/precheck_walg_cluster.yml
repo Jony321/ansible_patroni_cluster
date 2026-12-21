@@ -15,6 +15,17 @@
 - name: Run wal-g precheck checks
   when: _pre_walg_enabled | bool
   block:
+    # Проверяем, что локальный file_prefix лежит внутри смонтированного тома /patroni_db,
+    # иначе путь проверки на хосте и путь записи внутри контейнера разойдутся
+    - name: Validate walg_file_prefix path is inside /patroni_db
+      ansible.builtin.assert:
+        that:
+          - cluster_item.walg.file_prefix.startswith('/patroni_db/')
+        fail_msg: >-
+          walg_file_prefix ('{{ cluster_item.walg.file_prefix }}') должен начинаться с '/patroni_db/'
+          (например, '/patroni_db/walg_backups'), так как в контейнер монтируется только database_dir:/patroni_db.
+      when: cluster_item.walg.file_prefix | length > 0
+
     # 1. Пересчёт путей контейнера в пути хоста:
     # В переменных роли postgres_data_dir (/patroni_db/postgresql/data) и file_prefix (/patroni_db/walg_backups)
     # заданы относительно точки монтирования внутри контейнера (/patroni_db -> database_dir).
@@ -31,6 +42,7 @@
       ansible.builtin.stat:
         path: "{{ _pgdata_host_dir }}"
       register: _pgdata_stat
+      no_log: true
 
     - name: Check if PGDATA directory contains files
       become: yes
@@ -40,6 +52,7 @@
         hidden: true
         excludes: "lost+found"
       register: _pgdata_find
+      no_log: true
       when: _pgdata_stat.stat.exists
 
     - name: Set local DB emptiness flag
@@ -54,6 +67,7 @@
       community.docker.docker_container_info:
         name: "{{ cluster_item.container_name }}"
       register: _precheck_container
+      no_log: true
 
     - name: Check if running container already uses the same wal-g prefix
       vars:
@@ -95,9 +109,9 @@
       register: _file_prefix_stat
       when:
         - cluster_item.walg.s3_prefix | length == 0
-        - cluster_item.walg.file_prefix.startswith('/patroni_db')
+        - cluster_item.walg.file_prefix | length > 0
 
-    # Формируем env-переменные для одноразовой проверки хранилища (без пустых ключей)
+# Формируем env-переменные для одноразовой проверки хранилища (без пустых ключей)
     - name: Form environment for precheck wal-g container
       vars:
         _opt_map:
@@ -110,6 +124,7 @@
           AWS_S3_FORCE_PATH_STYLE: "{{ 'true' if (cluster_item.walg.aws_s3_force_path_style is sameas true) else (cluster_item.walg.aws_s3_force_path_style | string) }}"
       ansible.builtin.set_fact:
         _pre_walg_env: "{{ _opt_map | dict2items | rejectattr('value', 'equalto', '') | items2dict }}"
+      no_log: true
 
     # 4. Зачем запускается временный контейнер для wal-g backup-list:
     # На хосте бинарник wal-g не установлен (он есть только внутри Docker-образа), а основной контейнер patroni
@@ -129,16 +144,38 @@
         state: started
       register: _walg_list_res
       changed_when: false
-      failed_when: (_walg_list_res.status | default(0)) != 0
+      failed_when: false
+      no_log: true
       when: >
         (cluster_item.walg.s3_prefix | length > 0) or
         (_file_prefix_stat.stat.exists | default(true))
 
+    # Не маскируем ошибки default(0): если ключ status не вернулся или код != 0, падаем с выводом wal-g
+    - name: Fail when wal-g backup-list check failed
+      ansible.builtin.fail:
+        msg: >-
+          Precheck wal-g backup-list failed for {{ cluster_item.service_name }}
+          (status={{ _walg_list_res.status | default('undefined') }}):
+          {{ _walg_list_res.container.Output | default(_walg_list_res.msg | default('unknown error')) }}
+      when:
+        - not (_walg_list_res is skipped)
+        - (_walg_list_res.status | default(-1)) != 0
+
+    - name: Debug wal-g backup-list output
+      ansible.builtin.debug:
+        msg: "{{ _walg_list_res.container.Output | default('') }}"
+        verbosity: 1
+      when: not (_walg_list_res is skipped)
+
+    # Пример вывода `wal-g backup-list` (wal-g v3.0.10):
+    # - пустой бакет: только заголовок "name  modified  wal_segment_backup_start" (или пустой вывод)
+    # - непустой бакет: каждая строка начинается с имени бэкапа (full или delta), например:
+    #   base_000000010000000000000002  2026-01-15T02:00:01Z  000000010000000000000002
     - name: Set bucket emptiness flag
       vars:
         _list_out: "{{ _walg_list_res.container.Output | default('') }}"
       ansible.builtin.set_fact:
-        _bucket_is_empty: "{{ true if (_walg_list_res is skipped) else (_list_out is not search('(^|\\n)base_')) }}"
+        _bucket_is_empty: "{{ true if (_walg_list_res is skipped) else (_list_out is not search('(^|\\n)base_[0-9A-Fa-f]+')) }}"
 
     # Матрица принятия решений (состояние БД x состояние бакета x restore_only / force):
     #
