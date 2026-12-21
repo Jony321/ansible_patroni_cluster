@@ -4,12 +4,18 @@
     patroni_cluster_list: []
   tags: always
 
+- name: Initialize wal-g precheck plans
+  set_fact:
+    walg_cluster_plans: {}
+  tags: always
+
 - name: Build patroni cluster list with defaults
   set_fact:
     patroni_cluster_list: "{{ patroni_cluster_list + [ patroni_cluster_defaults | combine(item, recursive=True) ] }}"
   loop: "{{ patroni_clusters }}"
   loop_control:
     label: "{{ item.service_name | default('patroni') }}"
+  no_log: true
   tags: always
 
 - name: Run wal-g precheck
@@ -63,6 +69,27 @@
   loop_control:
     label: "{{ item.database_dir }}"
   tags: patroni
+  no_log: true
+
+# Создаём каталог на хосте для локального wal-g file_prefix после precheck и до старта контейнера,
+# чтобы пользователь postgres (UID 70) внутри контейнера мог сразу писать туда бэкапы/WAL
+- name: Ensure wal-g file_prefix dir
+  become: yes
+  become_user: root
+  ansible.builtin.file:
+    path: "{{ (item.database_dir | regex_replace('/+$', '')) ~ (item.walg.file_prefix | regex_replace('^/patroni_db', '')) }}"
+    state: directory
+    mode: "0755"
+    owner: "{{ postgres_user_uid }}"
+    group: root
+  loop: "{{ patroni_cluster_list }}"
+  loop_control:
+    label: "{{ item.walg.file_prefix }}"
+  when:
+    - item.walg.file_prefix | length > 0
+    - item.walg.file_prefix.startswith('/patroni_db/')
+  tags: patroni
+  no_log: true
 
 - name: Ensure config dir
   become: yes
@@ -77,6 +104,7 @@
   loop_control:
     label: "{{ item.config_dir }}"
   tags: patroni
+  no_log: true
 
 - name: Reset DB and Consul state for forced wal-g restore
   include_tasks:
@@ -100,6 +128,7 @@
   loop_control:
     label: "{{ item.config_dir }}/patroni.yml"
   tags: patroni
+  no_log: true
 
 - name: Include docker-related patroni tasks
   include_tasks:

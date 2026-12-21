@@ -55,3 +55,4 @@
   loop: "{{ patroni_cluster_list }}"
   loop_control:
     label: "{{ item.service_name }}"
+  no_log: true

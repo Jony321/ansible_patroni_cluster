@@ -16,34 +16,78 @@
     group: root
   when: _walg_archive_enabled | bool
 
+# Проверяем формат 5-польных cron-расписаний до создания cron-задач
+- name: Validate wal-g backup cron schedule
+  ansible.builtin.assert:
+    that:
+      - cluster_item.walg.backup_cron_schedule.split() | length == 5
+    fail_msg: "walg_backup_cron_schedule ('{{ cluster_item.walg.backup_cron_schedule }}') должен быть 5-польным cron-выражением (например, '0 2 * * *')."
+  when:
+    - _walg_archive_enabled | bool
+    - cluster_item.walg.backup_cron_enabled | bool
+
+- name: Validate wal-g delete cron schedule
+  ansible.builtin.assert:
+    that:
+      - cluster_item.walg.delete_cron_schedule.split() | length == 5
+    fail_msg: "walg_delete_cron_schedule ('{{ cluster_item.walg.delete_cron_schedule }}') должен быть 5-польным cron-выражением (например, '0 1 * * *')."
+  when:
+    - _walg_archive_enabled | bool
+    - cluster_item.walg.delete_cron_enabled | bool
+
 # Cron-задачи снимаются автоматически, если wal-g выключен или включён режим restore_only.
 # Важно: параметр WALG_DELTA_MAX_STEPS (число инкрементов до следующего full) не прописан в строке cron —
 # он пробрасывается ролью напрямую в env контейнера (см. tasks/run_patroni_in_docker.yml).
+# Для отключённого cron (state: absent) передаём omit в поля времени:
+# тогда Ansible не вычисляет .split()[0..4] и не падает на пустом/нестандартном расписании.
+# Фильтр | bool нужен, так как значения из vars: без него в Jinja2 остаются непустыми строками ("False" == true).
 - name: Configure wal-g backup cron job
   become: yes
+  vars:
+    _backup_cron_active: "{{ (_walg_archive_enabled | bool) and (cluster_item.walg.backup_cron_enabled | bool) }}"
+    _backup_cron_fields: "{{ cluster_item.walg.backup_cron_schedule.split() if (_backup_cron_active | bool) else [] }}"
   ansible.builtin.cron:
-    name:  "patroni wal-g backup {{ cluster_item.service_name }} (WALG_DELTA_MAX_STEPS is set in container env)"
-    minute: "{{ cluster_item.walg.backup_cron_schedule.split()[0] }}"
-    hour: "{{ cluster_item.walg.backup_cron_schedule.split()[1] }}"
-    day: "{{ cluster_item.walg.backup_cron_schedule.split()[2] }}"
-    month: "{{ cluster_item.walg.backup_cron_schedule.split()[3] }}"
-    weekday: "{{ cluster_item.walg.backup_cron_schedule.split()[4] }}"
+    name: "patroni wal-g backup {{ cluster_item.service_name }} (WALG_DELTA_MAX_STEPS is set in container env)"
+    minute: "{{ _backup_cron_fields[0] if (_backup_cron_active | bool) else omit }}"
+    hour: "{{ _backup_cron_fields[1] if (_backup_cron_active | bool) else omit }}"
+    day: "{{ _backup_cron_fields[2] if (_backup_cron_active | bool) else omit }}"
+    month: "{{ _backup_cron_fields[3] if (_backup_cron_active | bool) else omit }}"
+    weekday: "{{ _backup_cron_fields[4] if (_backup_cron_active | bool) else omit }}"
     user: root
     job: "/usr/local/bin/patroni-walg-backup.sh {{ cluster_item.container_name }} {{ cluster_item.patroni_connect_port }} backup >> {{ cluster_item.walg.backup_log_dir }}/walg_backup_{{ cluster_item.service_name }}.log 2>&1"
-    state: "{{ 'present' if (_walg_archive_enabled and (cluster_item.walg.backup_cron_enabled | bool)) else 'absent' }}"
+    state: "{{ 'present' if (_backup_cron_active | bool) else 'absent' }}"
 
 - name: Configure wal-g delete cron job
   become: yes
+  vars:
+    _delete_cron_active: "{{ (_walg_archive_enabled | bool) and (cluster_item.walg.delete_cron_enabled | bool) }}"
+    _delete_cron_fields: "{{ cluster_item.walg.delete_cron_schedule.split() if (_delete_cron_active | bool) else [] }}"
   ansible.builtin.cron:
     name: "patroni wal-g delete {{ cluster_item.service_name }}"
-    minute: "{{ cluster_item.walg.delete_cron_schedule.split()[0] }}"
-    hour: "{{ cluster_item.walg.delete_cron_schedule.split()[1] }}"
-    day: "{{ cluster_item.walg.delete_cron_schedule.split()[2] }}"
-    month: "{{ cluster_item.walg.delete_cron_schedule.split()[3] }}"
-    weekday: "{{ cluster_item.walg.delete_cron_schedule.split()[4] }}"
+    minute: "{{ _delete_cron_fields[0] if (_delete_cron_active | bool) else omit }}"
+    hour: "{{ _delete_cron_fields[1] if (_delete_cron_active | bool) else omit }}"
+    day: "{{ _delete_cron_fields[2] if (_delete_cron_active | bool) else omit }}"
+    month: "{{ _delete_cron_fields[3] if (_delete_cron_active | bool) else omit }}"
+    weekday: "{{ _delete_cron_fields[4] if (_delete_cron_active | bool) else omit }}"
     user: root
     job: "/usr/local/bin/patroni-walg-backup.sh {{ cluster_item.container_name }} {{ cluster_item.patroni_connect_port }} delete {{ cluster_item.walg.retention_days }} >> {{ cluster_item.walg.backup_log_dir }}/walg_delete_{{ cluster_item.service_name }}.log 2>&1"
-    state: "{{ 'present' if (_walg_archive_enabled and (cluster_item.walg.delete_cron_enabled | bool)) else 'absent' }}"
+    state: "{{ 'present' if (_delete_cron_active | bool) else 'absent' }}"
+
+# При выключенном wal-g проверяем, запущен ли вообще контейнер Patroni:
+# - если контейнер не запущен (например, прогон --tags walg до поднятия кластера) — API не ждём;
+# - если контейнер уже работает (например, wal-g выключили на живом кластере) — синхронизируем archive_mode: off.
+- name: Inspect patroni container before DCS sync when wal-g is disabled
+  community.docker.docker_container_info:
+    name: "{{ cluster_item.container_name }}"
+  register: _cfg_patroni_container
+  no_log: true
+  when: not (_walg_enabled | bool)
+
+- name: Determine if Patroni DCS sync is required
+  vars:
+    _container_running: "{{ (_cfg_patroni_container.exists | default(false)) and (_cfg_patroni_container.container.State.Running | default(false)) and (not (_cfg_patroni_container.container.State.Restarting | default(false))) }}"
+  ansible.builtin.set_fact:
+    _sync_patroni_dcs: "{{ (_walg_enabled | bool) or (_container_running | bool) }}"
 
 # На уже работающем кластере параметры из patroni.yml (bootstrap.dcs) не перечитываются,
 # поэтому синхронизируем archive_mode/archive_command напрямую через DCS API Patroni
@@ -57,6 +101,7 @@
   retries: 30
   delay: 2
   until: _patroni_dcs_config.status == 200
+  when: _sync_patroni_dcs | bool
 
 # Нормализуем текущие и желаемые настройки (учитывая, что YAML может вернуть 'on' как булево True)
 - name: Determine desired and current archive settings
@@ -70,6 +115,7 @@
     _des_archive_mode: "{{ 'on' if (_walg_archive_enabled | bool) else 'off' }}"
     _des_archive_command: "wal-g wal-push %p"
     _des_archive_timeout: "{{ cluster_item.walg.archive_timeout | string }}"
+  when: _sync_patroni_dcs | bool
 
 # Обновляем параметры в DCS только при расхождении; changed_when нужен для запуска проверки рестарта ниже
 - name: Patch archive parameters in Patroni DCS if needed
@@ -91,12 +137,13 @@
     status_code: 200
   register: _patroni_dcs_patch
   changed_when: true
-  when: >
-    (_cur_archive_mode != _des_archive_mode) or
-    (_walg_archive_enabled | bool and (
-      (_cur_archive_command != _des_archive_command) or
-      (_cur_archive_timeout != _des_archive_timeout)
-    ))
+  when:
+    - _sync_patroni_dcs | bool
+    - (_cur_archive_mode != _des_archive_mode) or
+      (_walg_archive_enabled | bool and (
+        (_cur_archive_command != _des_archive_command) or
+        (_cur_archive_timeout != _des_archive_timeout)
+      ))
 
 # Смена archive_mode (off <-> on) в PostgreSQL требует рестарта инстанса (pending_restart: true)
 - name: Check if PostgreSQL restart is pending in Patroni
