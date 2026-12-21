@@ -21,6 +21,7 @@ Ansible-роль для развёртывания отказоустойчив�
    * `walg_restore_only: true` — развёртывание ноды только для восстановления данных (dev/staging/просмотр бэкапа), выгрузка в бакет при этом отключается (`archive_mode: off`).
    * `walg_force: true` — принудительный сброс существующей БД и ключей в Consul для повторной заливки из бакета.
    * Автоматическое восстановление кластера через кастомный `bootstrap.method: walg` в `patroni.yml`.
+   * *Важно для 3-нодового кластера:* при `walg_force: true` сбрасывается локальный `PGDATA` и удаляется ключ `service/<cluster_name>` из Consul KV, поэтому плейбук с `walg_force=true` нужно запускать **на все ноды кластера сразу** (без `-l` на одну ноду). Если принудительный сброс выполнен только на одной ноде, на оставшихся репликах потребуется `patronictl reinit <cluster_name> <member>`.
 5. **Поддержка Multi-cluster:**
    * Возможность развернуть несколько независимых кластеров PostgreSQL на одном сервере через переменную `patroni_clusters` (с раздельными Compose-проектами).
 
@@ -32,6 +33,12 @@ Ansible-роль для развёртывания отказоустойчив�
 * **Коллекция:** `community.docker`
 * **Docker & Docker Compose v2** на целевых хостах.
 * **Docker-образ с Patroni и wal-g:** например, `jony321/patroni:18.0-walg` (содержит Patroni 4.x, PostgreSQL 18, `wal-g` v3.0.x и `apprise`).
+* **Коллекция:** `community.docker >= 3.6.0` (объявлена в `meta/requirements.yml`: `ansible-galaxy collection install -r meta/requirements.yml`)
+
+### Примечания по безопасности и обновлению
+
+* **Аутентификация PostgreSQL (`scram-sha-256`):** в `postgresql_pg_hba` по умолчанию используется `scram-sha-256` (включая `local all all scram-sha-256`), что соответствует `password_encryption` в PostgreSQL 18. Локальный `psql` по unix-сокету внутри контейнера запрашивает пароль (`PGPASSWORD`); при необходимости беспарольного доступа внутри контейнера правило `local` можно переопределить на `peer`.
+* **Обновление со старой версии роли:** в этой версии Compose-проекты разделены (`patroni_consul` для Consul и `{{ item.service_name }}` — по умолчанию `patroni` — для Patroni), чтобы убрать предупреждения про orphan-контейнеры и поддержать multi-cluster. Перед обновлением уже развёрнутого кластера со старой версии роли остановите прежний Compose-проект (например, `docker compose -p patroni_cluster down`) — данные в `/var/lib/postgres/` и `/var/lib/consul/` при этом сохранятся.
 
 ---
 

@@ -121,12 +121,12 @@ postgres_superuser_password: secret
 postgres_config_dir: "{{ postgres_data_dir }}"
 postgres_data_dir: /patroni_db/postgresql/data
 postgresql_pg_hba:
-  - local all all md5
-  - host replication replicator 127.0.0.1/32 md5
-  - host replication replicator {{ cluster_host_ip }}/32 md5
-  - host replication replicator {{ cluster_peer1_ip }}/32 md5
-  - host replication replicator {{ cluster_peer2_ip }}/32 md5
-  - host all all 0.0.0.0/0 md5
+  - local all all scram-sha-256
+  - host replication replicator 127.0.0.1/32 scram-sha-256
+  - host replication replicator {{ cluster_host_ip }}/32 scram-sha-256
+  - host replication replicator {{ cluster_peer1_ip }}/32 scram-sha-256
+  - host replication replicator {{ cluster_peer2_ip }}/32 scram-sha-256
+  - host all all 0.0.0.0/0 scram-sha-256
 
 # dsc_config
 dsc_config: |
