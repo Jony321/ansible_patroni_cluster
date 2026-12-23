@@ -39,17 +39,27 @@ if [ "${IS_PRIMARY}" != "t" ]; then
   exit 0
 fi
 
-# 3. Запускаем wal-g.sh через exec (подменяем процесс bash, чтобы напрямую вернуть код ошибки в cron)
+# 3. Защита от параллельного запуска (backup/delete) для одного контейнера через flock.
+# Используем файловый дескриптор 9 вместо `exec flock -n ...`, чтобы при занятом локе
+# корректно залогировать пропуск и завершиться с кодом 0, а не падать как ошибка cron.
+LOCK_FILE="/run/patroni-walg-${CONTAINER_NAME}.lock"
+exec 9>"${LOCK_FILE}"
+if ! flock -n 9; then
+  echo "$(date -Is) [${CONTAINER_NAME}] Another wal-g job is already running (lock: ${LOCK_FILE}), skipping ${ACTION}."
+  exit 0
+fi
+
+# 4. Запускаем wal-g.sh через exec (подменяем процесс bash, чтобы напрямую вернуть код ошибки в cron)
 case "${ACTION}" in
   backup)
     # wal-g backup-push сам решает, делать full или delta-бэкап, опираясь на env WALG_DELTA_MAX_STEPS:
     # если прошлых бэкапов нет или достигнут лимит шагов WALG_DELTA_MAX_STEPS — создаётся full,
     # в остальные запуски — инкрементальный delta-бэкап (только изменённые страницы БД).
     #
-    # Параметр WALG_DELTA_MAX_STEPS (схема full/инкремент) не передаётся в строке cron —
-    # он уже проброшен ролью напрямую в env контейнера Patroni (см. tasks/run_patroni_in_docker.yml).
-    # Проверить текущее значение на хосте можно командой: docker exec <container> env | grep WALG_DELTA_MAX_STEPS
-    exec docker exec "${CONTAINER_NAME}" /usr/local/bin/wal-g.sh backup-push /patroni_db/postgresql/data
+    # Путь к PGDATA берём из PATRONI_POSTGRESQL_DATA_DIR внутри контейнера (с fallback на дефолт),
+    # чтобы не дублировать настройку postgres_data_dir из defaults/main.yml.
+    # Параметр WALG_DELTA_MAX_STEPS (схема full/инкремент) также пробрасывается напрямую в env контейнера.
+    exec docker exec "${CONTAINER_NAME}" sh -c 'exec /usr/local/bin/wal-g.sh backup-push "${PATRONI_POSTGRESQL_DATA_DIR:-/patroni_db/postgresql/data}"'
     ;;
   delete)
     # Удаляем бэкапы старше RETENTION_DAYS, но флаг FIND_FULL гарантирует сохранение последнего full-бэкапа

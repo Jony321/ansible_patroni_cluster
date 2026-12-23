@@ -72,7 +72,9 @@
   no_log: true
 
 # Создаём каталог на хосте для локального wal-g file_prefix после precheck и до старта контейнера,
-# чтобы пользователь postgres (UID 70) внутри контейнера мог сразу писать туда бэкапы/WAL
+# чтобы пользователь postgres (UID 70) внутри контейнера мог сразу писать туда бэкапы/WAL.
+# Тег walg нужен для переконфигурации через --tags walg; тег precheck специально не ставим,
+# чтобы диагностический запуск --tags precheck оставался read-only и не менял ФС хоста.
 - name: Ensure wal-g file_prefix dir
   become: yes
   become_user: root
@@ -85,11 +87,13 @@
   loop: "{{ patroni_cluster_list }}"
   loop_control:
     label: "{{ item.walg.file_prefix }}"
+  no_log: true
   when:
     - item.walg.file_prefix | length > 0
     - item.walg.file_prefix.startswith('/patroni_db/')
-  tags: patroni
-  no_log: true
+  tags:
+    - patroni
+    - walg
 
 - name: Ensure config dir
   become: yes
