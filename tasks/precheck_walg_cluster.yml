@@ -90,6 +90,9 @@
         status_code: 200
         timeout: 5
       register: _pre_patroni_cfg
+      retries: 5
+      delay: 2
+      until: (_pre_patroni_cfg.status | default(0)) == 200
       failed_when: false
       when: _same_prefix_running | bool
 

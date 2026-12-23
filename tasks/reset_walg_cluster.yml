@@ -23,11 +23,12 @@
         path: "{{ _reset_pgdata_host_dir }}"
         state: absent
 
-    # 3. Удаляем ветку кластера из Consul KV, иначе Patroni увидит старый initialize-ID и не запустит bootstrap
-    # Повторяем до 10 раз на случай, если Consul только что стартанул и выбирает Raft-лидера
+    # 3. Удаляем ветку кластера из Consul KV (завершающий '/' защищает от задевания кластеров с общим префиксом),
+    # иначе Patroni увидит старый initialize-ID и не запустит bootstrap.
+    # Повторяем до 10 раз на случай, если Consul только что стартанул и выбирает Raft-лидера.
     - name: Delete Patroni cluster state key from Consul KV
       ansible.builtin.command:
-        cmd: "docker exec {{ consul_container_name }} consul kv delete -recurse service/{{ cluster_item.cluster_name }}"
+        cmd: "docker exec {{ consul_container_name }} consul kv delete -recurse service/{{ cluster_item.cluster_name }}/"
       register: _consul_kv_del
       retries: 10
       delay: 2

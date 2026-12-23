@@ -207,8 +207,8 @@ ansible-playbook -i inventory/hosts run-patroni.yml
 ansible-playbook -i inventory/hosts run-patroni.yml --tags precheck
 
 # Восстановление базы на отдельном хосте для просмотра (restore_only)
-ansible-playbook -i inventory/hosts run-patroni.yml -l dev-db -e "walg_restore_only=true walg_force=true"
+ansible-playbook -i inventory/hosts run-patroni.yml -l dev-db -e '{"walg_restore_only": true, "walg_force": true}'
 
 # Принудительное восстановление кластера после сбоя (force restore)
-ansible-playbook -i inventory/hosts run-patroni.yml -e "walg_force=true"
+ansible-playbook -i inventory/hosts run-patroni.yml -e '{"walg_force": true}'
 ```
